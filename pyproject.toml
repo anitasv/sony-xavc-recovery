@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sony-xavc-recovery"
+version = "0.1.0"
+description = "Sample-verified Sony XAVC video recovery from PhotoRec DFXML and targeted sector reads"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {file = "LICENSE"}
+keywords = ["data-recovery", "photorec", "xavc", "hevc", "forensics"]
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: MacOS :: MacOS X",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Video",
+]
+
+[project.scripts]
+xavc-recover = "xavc_recovery.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
