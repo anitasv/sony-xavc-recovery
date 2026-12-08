@@ -86,6 +86,39 @@ sudo '<ABSOLUTE_PATH_TO_INSTALLED_XAVC_RECOVER>' acquire '<PHOTOREC_DIR>' \
 
 `--confirm-write-blocked` is an **operator attestation**, not a software test of the hardware. The toolkit opens the card with `O_RDONLY`; it never mounts, ejects, repairs, formats, or writes to the source. Do not run acquisition from untrusted code or with an unverified device. Raw acquisition is macOS-only; Linux uses a regular whole-device image. Outputs must be on different storage from the source card.
 
+## How it works
+
+### 1. Map the carves back to the source
+
+PhotoRec’s DFXML report describes a recovered file as one or more **byte runs**. Each run maps a local file offset to an absolute offset in the original device or image. The toolkit maps those runs individually: two ranges adjacent in a carved file aren’t necessarily adjacent on the card. It doesn’t use PhotoRec filename numbers as source offsets or treat uncovered bytes as zeros. See [the DFXML reader and range map](src/xavc_recovery/evidence.py).
+
+### 2. Predict and verify the clip layout
+
+The MP4 `moov` box is the index; `mdat` contains the actual samples. For each supported index, the toolkit expands the chunk offsets (`stco`/`co64`), sample-to-chunk mapping (`stsc`), and sample sizes (`stsz`) into exact logical byte ranges. It also reads timing (`stts`, and `ctts` when reconstructing excerpts), sync frames (`stss`), and the NAL length format from `hvcC`.
+
+The supported Sony layout places the first indexed media byte at **128 KiB** in the logical file and rounds the media allocation up to **64 MiB** slots on the source. Given the absolute position of the recovered index, the planner tests this model:
+
+```text
+payload length = last indexed sample's end offset − 128 KiB
+rounded span  = round payload length up to a multiple of 64 MiB
+inferred base = absolute moov position − (128 KiB + rounded span)
+absolute sample position = inferred base + the sample's logical file offset
+```
+
+For example, a synthetic payload of **70 MiB** rounds to **128 MiB** for locating it on the source, but the rebuilt file does not need that unused padding. The inferred base is a coordinate for mapping samples; it does **not** imply that a valid MP4 header survives there.
+
+To test the model, the planner looks for HEVC **Access Unit Delimiters** (AUDs, markers commonly found at the start of coded pictures), compares consecutive distances to indexed sample sizes, checks the length-prefixed NAL units, and checks Sony **RTMD** packet markers at their expected positions. A consistent match provides a verified anchor. The plan records confirmed matches, conflicting positions, and byte ranges not covered by the existing carves. Missing coverage is not the same as proven erasure. See [the planner and sample matcher](src/xavc_recovery/core.py).
+
+### 3. Optionally read only the gaps
+
+The acquisition command checks that the plan still matches the local evidence and that it can reproduce a layout anchor. It compares known index and RTMD bytes against the supplied source before copying anything. It then aligns missing ranges to whole sectors, merges adjacent or overlapping reads, and saves only those ranges within the requested byte limit. Each range gets a SHA-256 checksum; `recover` checks the capture manifest and hashes before combining those bytes with the PhotoRec carves. See [the acquisition implementation](src/xavc_recovery/acquire.py).
+
+### 4. Rebuild, decode, then classify
+
+- **Complete:** Restore the verified media to the offsets expected by the original index, write the correct `mdat` size, and attach the index. The original HEVC, PCM and RTMD tracks remain intact; the media is not transcoded.
+- **Partial:** Start at an independently decodable HEVC picture and retain a verified run of frames. Rebuild the excerpt’s sample and timing tables, preserve available PCM, and report any missing audio replaced with silence. See [the excerpt writer](src/xavc_recovery/partial.py).
+- **Validation:** Use FFprobe to check the output’s stream metadata, then FFmpeg to decode all exported video frames and any audio. The expected frame count must match. Sample three points for near-black content and optionally save JPEGs for review. Files that fail these checks or need review are kept out of `clips/`. See [the validation code](src/xavc_recovery/verify.py).
+
 ## Results and limitations
 
 - `recover` puts verified MP4s in `clips/`, rejected or review-needed candidates in `review_candidates/`, and optional JPEGs in `review/`.
